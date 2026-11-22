@@ -26,6 +26,7 @@ set(CLIENT_LIBRARIES
     diagnostic_msgs
     gsof_msgs
     GeographicLib
+    geometry_msgs
     nav_msgs
     rclcpp
     rclcpp_components
@@ -52,6 +53,11 @@ trmb_cc_lib(
 )
 
 ament_target_dependencies(gsof_client_ros PUBLIC ${CLIENT_LIBRARIES})
+
+if(TRIMBLE_ENABLE_AUTOWARE)
+  ament_target_dependencies(gsof_client_ros PUBLIC autoware_sensing_msgs)
+  target_compile_definitions(gsof_client_ros PRIVATE TRMB_HAS_AUTOWARE)
+endif()
 
 if(tf2_geometry_msgs_VERSION_MINOR LESS 25)
   target_compile_definitions(ros_conversions PRIVATE TRMB_TF2_HEADER_DEPRECATED)

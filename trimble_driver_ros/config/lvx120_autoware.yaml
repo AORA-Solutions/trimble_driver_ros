@@ -1,0 +1,16 @@
+/**:
+  ros__parameters:
+    parent_frame: "odom"
+    child_frame: "gnss_ins_link"
+    gnss_ins_frame_id: "gnss_ins_link"
+    imu_frame: "imu_link"
+    base_frame: "base_link"
+    publish_gsof_msgs: true
+    publish_ros_msgs: true
+    publish_imu_msgs: true
+    publish_autoware_msgs: true
+    publish_twist_msgs: true
+    publish_rep103: true
+    publish_tf: false
+    time_source: "now"
+    ins_rms_max_age_ms: 1000

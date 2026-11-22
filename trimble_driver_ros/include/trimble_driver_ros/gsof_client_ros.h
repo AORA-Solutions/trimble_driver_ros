@@ -29,6 +29,7 @@ class GsofClientRos : public rclcpp::Node {
   };
 
   explicit GsofClientRos(const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
+  ~GsofClientRos() override;
 
  protected:
   static constexpr int k_default_qos_history_depth = 100;
@@ -61,17 +62,23 @@ class GsofClientRos : public rclcpp::Node {
 
   std::string parent_frame_id_;
   std::string child_frame_id_;
+  std::string imu_frame_id_;
+  std::string gnss_ins_frame_id_;
+  std::string base_frame_id_;
+  std::int64_t ins_rms_max_age_ms_{1000};
 
   std::optional<GeographicLib::LocalCartesian> local_cartesian_;
 
   util::RosTimeSource time_source_;
-  rclcpp::Clock ros_clock_;
   bool publish_gsof_msgs_;
   bool publish_ros_msgs_;
   bool publish_rep103_;
   bool publish_tf_;
 
   std::unordered_map<std::string, std::shared_ptr<rclcpp::PublisherBase>> publishers_;
+  rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_publisher_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistWithCovarianceStamped>::SharedPtr twist_publisher_;
+  rclcpp::PublisherBase::SharedPtr orientation_publisher_;
   std::vector<std::shared_ptr<rclcpp::ServiceBase>> services_;
   std::optional<tf2_ros::TransformBroadcaster> transform_broadcaster_;
 
@@ -80,6 +87,7 @@ class GsofClientRos : public rclcpp::Node {
   std::optional<trmb::gsof::PositionSigmaInfo> position_sigma_info_;
   std::optional<trmb::gsof::NavigationSolution> ins_solution_;
   std::optional<trmb::gsof::NavigationPerformance> ins_solution_rms_;
+  rclcpp::Time ins_stamp_{0, 0, RCL_ROS_TIME};
 
   void setupRosParameters();
 
@@ -87,8 +95,6 @@ class GsofClientRos : public rclcpp::Node {
   auto getGsofPublisher(trmb::gsof::Id id) -> rclcpp::Publisher<RosMessageType> *;
 
   using MessageCallback = void (GsofClientRos::*)(const trmb::gsof::Message &msg);
-  template <typename RosMessageType>
-  void registerAndAdvertise(trmb::gsof::Id id, MessageCallback callback, const std::string &topic);
   void registerCallback(trmb::gsof::Id id, MessageCallback callback);
   void registerAllSupportedGsofMessageCallbacks();
   template <typename ServiceType>
@@ -108,6 +114,7 @@ class GsofClientRos : public rclcpp::Node {
   // Callbacks to publish data in "standard" ROS messages
   void publishNavSatCallback(const trmb::gsof::Message &message);
   void publishInsSolutionCallback(const trmb::gsof::Message &message);
+  void publishInsNavigation(const trmb::gsof::NavigationPerformance *rms);
 
   /**
    * Callback for translating a GSOF message to ROS, specifically for the case where GpsTime is present and could be
@@ -123,10 +130,14 @@ class GsofClientRos : public rclcpp::Node {
             std::enable_if_t<HasStdMsgsHeader<RosMessageType>::value && HasGsofGpsTime<NativeMessageType>::value,
                              bool> = true>
   void publishGsofMessage(const trmb::gsof::Message &message) {
-    auto publisher       = getGsofPublisher<RosMessageType>(gsof_id);
-    auto gsof_msg        = message.as<NativeMessageType>();
-    auto ros_msg         = toRosMessage(gsof_msg);
-    ros_msg.header.stamp = getRosTimestamp(gsof_msg.gps_time);
+    auto publisher = getGsofPublisher<RosMessageType>(gsof_id);
+    auto gsof_msg  = message.as<NativeMessageType>();
+    auto ros_msg   = toRosMessage(gsof_msg);
+    if constexpr (gsof_id == trmb::gsof::GSOF_ID_49_INS_FULL_NAV) {
+      ros_msg.header.stamp = ins_stamp_;
+    } else {
+      ros_msg.header.stamp = getRosTimestamp(gsof_msg.gps_time);
+    }
     publisher->publish(ros_msg);
   }
 

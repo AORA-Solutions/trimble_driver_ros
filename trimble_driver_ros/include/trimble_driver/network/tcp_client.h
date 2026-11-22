@@ -24,6 +24,7 @@ class TcpClient : public IpClient {
   util::Status open() override;
   util::Status close(boost::asio::socket_base::linger linger_option = boost::asio::socket_base::linger());
   int receive() override;
+  void interruptReceive();
   util::Status send(std::vector<std::byte> data);
   uint peekBytes();
 

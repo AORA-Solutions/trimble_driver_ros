@@ -80,6 +80,59 @@ TEST(RosConversions, hasHeaderTypeTrait) {
   ASSERT_TRUE(has_header);
 }
 
+TEST(LvxConversions, convertsImuToRep103) {
+  trmb::gsof::NavigationSolution solution{};
+  solution.angular_rate = {1.0f, 2.0f, 3.0f};
+  solution.acceleration = {4.0f, 5.0f, 6.0f};
+  trmb::gsof::NavigationPerformance rms{};
+  rms.attitude_rms = {1.0f, 2.0f, 3.0f};
+
+  const auto imu        = trmb_ros::toImu(solution, &rms, true);
+  const auto deg_to_rad = M_PI / 180.0;
+  EXPECT_NEAR(imu.orientation.x, 0.0, 1e-9);
+  EXPECT_NEAR(imu.orientation.y, 0.0, 1e-9);
+  EXPECT_NEAR(std::abs(imu.orientation.z), std::sqrt(0.5), 1e-9);
+  EXPECT_NEAR(imu.orientation.z, imu.orientation.w, 1e-9);
+  EXPECT_NEAR(imu.angular_velocity.x, deg_to_rad, 1e-9);
+  EXPECT_NEAR(imu.angular_velocity.y, -2.0 * deg_to_rad, 1e-9);
+  EXPECT_NEAR(imu.angular_velocity.z, -3.0 * deg_to_rad, 1e-9);
+  EXPECT_DOUBLE_EQ(imu.linear_acceleration.x, 4.0);
+  EXPECT_DOUBLE_EQ(imu.linear_acceleration.y, -5.0);
+  EXPECT_DOUBLE_EQ(imu.linear_acceleration.z, -6.0);
+  EXPECT_NEAR(imu.orientation_covariance[8], std::pow(3.0 * deg_to_rad, 2), 1e-9);
+
+  const auto native_imu = trmb_ros::toImu(solution, nullptr, false);
+  EXPECT_DOUBLE_EQ(native_imu.orientation.w, 1.0);
+  EXPECT_DOUBLE_EQ(native_imu.linear_acceleration.y, 5.0);
+  EXPECT_NEAR(native_imu.angular_velocity.z, 3.0 * deg_to_rad, 1e-9);
+  EXPECT_EQ(native_imu.orientation_covariance, (std::array<double, 9>{}));
+}
+
+TEST(LvxConversions, usesTrackToSignTwist) {
+  trmb::gsof::NavigationSolution solution{};
+  solution.total_speed          = 4.0f;
+  solution.attitude.heading     = 350.0;
+  solution.track_angle          = 10.0;
+  solution.angular_rate.heading = 30.0f;
+  EXPECT_DOUBLE_EQ(trmb_ros::toInsTwist(solution).twist.twist.linear.x, 4.0);
+
+  solution.track_angle = 170.0;
+  const auto reverse   = trmb_ros::toInsTwist(solution);
+  EXPECT_DOUBLE_EQ(reverse.twist.twist.linear.x, -4.0);
+  EXPECT_NEAR(reverse.twist.twist.angular.z, -M_PI / 6.0, 1e-9);
+  EXPECT_DOUBLE_EQ(reverse.twist.covariance[0], 0.04);
+  EXPECT_DOUBLE_EQ(reverse.twist.covariance[7], 10000.0);
+  EXPECT_DOUBLE_EQ(reverse.twist.covariance[35], 1.0);
+}
+
+TEST(LvxConversions, checksRmsAgeAcrossGpsWeekRollover) {
+  constexpr trmb::gsof::GpsTime navigation_time{2300, 250};
+  EXPECT_TRUE(trmb_ros::isRecentInsRms(navigation_time, navigation_time, 0));
+  EXPECT_TRUE(trmb_ros::isRecentInsRms(navigation_time, {2299, 604799250}, 1000));
+  EXPECT_FALSE(trmb_ros::isRecentInsRms(navigation_time, {2299, 604799249}, 1000));
+  EXPECT_FALSE(trmb_ros::isRecentInsRms(navigation_time, {2300, 251}, 1000));
+}
+
 TEST(RosConversions, doesntHaveHeaderTypeTrait) {
   auto doesnt_have_header = trmb_ros::HasStdMsgsHeader<geometry_msgs::msg::Accel>::value;
   ASSERT_FALSE(doesnt_have_header);

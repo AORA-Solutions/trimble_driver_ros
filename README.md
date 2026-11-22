@@ -4,6 +4,7 @@
 - [ROS version compatibility](#ros-version-compatibility)
 - [Product compatibility](#product-compatibility)
 - [Usage](#usage)
+- [LVX 120 with Autoware](#lvx-120-with-autoware)
 - [Node Documentation](#node-documentation)
     - [LvxClientNode](#lvxclientnode)
         - [Parameters](#parameters-1)
@@ -100,6 +101,61 @@ Alternatively you can run the node directly while specifying the parameters at t
 ```
 ros2 run trimble_driver_ros gsof_client_node --ros-args -p ip:=0.0.0.0 -p port:=5017
 ```
+
+## LVX 120 with Autoware
+
+Enable GSOF 49 and 50 on the LVX TCP output. Build in a Humble workspace that
+contains or sources `autoware_sensing_msgs`. Enable the optional dependency
+before running dependency discovery and building.
+
+```bash
+export TRIMBLE_ENABLE_AUTOWARE=1
+colcon build --packages-up-to trimble_driver_ros
+source install/setup.bash
+ros2 launch trimble_driver_ros lvx120_autoware.launch.py ip:=192.168.1.100
+```
+
+Set `ip` to the receiver address and override `port` if it differs from 5017.
+The profile uses the AORA sensor frames, ENU/FLU coordinates, and the node's ROS
+clock, with dynamic TF disabled. Set `use_composition:=true` to load the driver
+as a component. Set `config:=/path/to/config.yaml` to use a custom parameter file
+based on the LVX profile.
+
+The profile publishes GNSS fix, orientation, IMU, twist, and odometry under
+`/applanix/lvx_client`. For AORA's pose initializer, keep the existing
+`applanix_msgs` interface package in the workspace, set
+`TRIMBLE_ENABLE_APPLANIX_COMPAT=1` before dependency discovery and building,
+and enable the RMS adapter. In the AORA GNSS launch, replace the existing
+Applanix driver include with the following include. The GNSS poser and IMU
+consumers can keep their current topic names.
+
+```xml
+<include file="$(find-pkg-share trimble_driver_ros)/launch/lvx120_autoware.launch.py">
+  <arg name="ip" value="192.168.1.100"/>
+  <arg name="launch_rms_adapter" value="true"/>
+</include>
+```
+
+The adapter converts the native `gsof_msgs/msg/NavigationPerformance50` on
+`/trimble/lvx_client/gsof/ins_solution_rms_50` to the legacy
+`applanix_msgs/msg/NavigationPerformanceGsof50` on
+`/applanix/lvx_client/gsof/ins_solution_rms_50`.
+
+The three new private topics are opt-in on the standard driver.
+
+| Parameter | Private topic | Frame parameter |
+| --- | --- | --- |
+| `publish_autoware_msgs` | `~/autoware_orientation` | `gnss_ins_frame_id` |
+| `publish_imu_msgs` | `~/imu_raw` | `imu_frame` |
+| `publish_twist_msgs` | `~/twist_with_covariance` | `base_frame` |
+
+With the LVX profile, derived outputs use the most recently received GSOF 50
+if its GPS time is at or before the navigation sample's GPS time and its age
+is within `ins_rms_max_age_ms` (default 1000 ms). The driver publishes each
+navigation sample immediately, even if its matching RMS arrives later. With
+missing or stale RMS, IMU
+orientation covariance is unknown and Autoware orientation uses a 1 rad
+fallback per axis.
 
 # Node Documentation
 

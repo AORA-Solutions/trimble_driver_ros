@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+
+import rclpy
+from gsof_msgs.msg import NavigationPerformance50
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+
+try:
+    from applanix_msgs.msg import NavigationPerformanceGsof50
+except ImportError as exc:
+    raise SystemExit('The LVX RMS adapter requires applanix_msgs in the sourced workspace.') from exc
+
+
+class LvxRmsAdapter(Node):
+    def __init__(self):
+        super().__init__('lvx_rms_adapter')
+        self.publisher = self.create_publisher(NavigationPerformanceGsof50, '~/output', 10)
+        self.subscription = self.create_subscription(
+            NavigationPerformance50, '~/input', self.publish_legacy_rms, 10
+        )
+
+    def publish_legacy_rms(self, message):
+        legacy = NavigationPerformanceGsof50()
+        legacy.header = message.header
+        legacy.gps_time.week = message.gps_time.week
+        legacy.gps_time.time = message.gps_time.time
+        legacy.status.imu_alignment = message.status.imu_alignment
+        legacy.status.gnss = message.status.gnss
+        legacy.pos_rms_error.north = message.pos_rms_error.north
+        legacy.pos_rms_error.east = message.pos_rms_error.east
+        legacy.pos_rms_error.down = message.pos_rms_error.down
+        legacy.vel_rms_error.north = message.vel_rms_error.north
+        legacy.vel_rms_error.east = message.vel_rms_error.east
+        legacy.vel_rms_error.down = message.vel_rms_error.down
+        legacy.attitude_rms_error_roll = message.attitude_rms_error_roll
+        legacy.attitude_rms_error_pitch = message.attitude_rms_error_pitch
+        legacy.attitude_rms_error_heading = message.attitude_rms_error_heading
+        self.publisher.publish(legacy)
+
+
+def main():
+    rclpy.init()
+    node = LvxRmsAdapter()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -8,6 +8,9 @@
 #include <gsof_msgs/msg/navigation_performance50.hpp>
 #include <gsof_msgs/msg/navigation_solution49.hpp>
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
+#ifdef TRMB_HAS_AUTOWARE
+#include <autoware_sensing_msgs/msg/gnss_ins_orientation_stamped.hpp>
+#endif
 
 namespace trmb_ros {
 
@@ -18,7 +21,6 @@ GsofClientRos::GsofClientRos(const rclcpp::NodeOptions &options)
       child_frame_id_(),
       local_cartesian_(std::nullopt),
       time_source_(util::RosTimeSource::GPS_TIME_OF_WEEK),
-      ros_clock_(RCL_ROS_TIME),
       publish_gsof_msgs_(true),
       publish_ros_msgs_(true),
       publish_rep103_(false),
@@ -40,12 +42,24 @@ GsofClientRos::GsofClientRos(const rclcpp::NodeOptions &options)
   RCLCPP_INFO(this->get_logger(), "GSOF client connection started to %s:%ld", ip_.c_str(), port_);
 }
 
+GsofClientRos::~GsofClientRos() {
+  // Stop the receive thread before its callbacks lose access to the ROS publishers.
+  gsof_client_.reset();
+}
+
 void GsofClientRos::setupRosParameters() {
   ip_   = this->declare_parameter("ip", "0.0.0.0");
   port_ = this->declare_parameter("port", 5017);
 
-  parent_frame_id_   = this->declare_parameter("parent_frame", k_default_parent_frame);
-  child_frame_id_    = this->declare_parameter("child_frame", k_default_child_frame);
+  parent_frame_id_    = this->declare_parameter("parent_frame", k_default_parent_frame);
+  child_frame_id_     = this->declare_parameter("child_frame", k_default_child_frame);
+  imu_frame_id_       = this->declare_parameter("imu_frame", child_frame_id_);
+  gnss_ins_frame_id_  = this->declare_parameter("gnss_ins_frame_id", child_frame_id_);
+  base_frame_id_      = this->declare_parameter("base_frame", "base_link");
+  ins_rms_max_age_ms_ = this->declare_parameter<std::int64_t>("ins_rms_max_age_ms", ins_rms_max_age_ms_);
+  if (ins_rms_max_age_ms_ < 0) {
+    throw std::invalid_argument("ins_rms_max_age_ms must be nonnegative");
+  }
   publish_gsof_msgs_ = this->declare_parameter("publish_gsof_msgs", true);
   publish_ros_msgs_  = this->declare_parameter("publish_ros_msgs", true);
   publish_rep103_    = this->declare_parameter("publish_rep103", true);
@@ -90,11 +104,28 @@ void GsofClientRos::setupRosPublishersAndCallbacks() {
   registerCallback(trmb::gsof::GSOF_ID_50_INS_RMS, &GsofClientRos::saveGsof50Callback);
 
   if (publish_ros_msgs_) {
-    registerAndAdvertise<nav_msgs::msg::Odometry>(trmb::gsof::GSOF_ID_49_INS_FULL_NAV,
-                                                  &GsofClientRos::publishInsSolutionCallback,
-                                                  k_topic_odometry);
+    advertise<nav_msgs::msg::Odometry>(k_topic_odometry);
     registerCallback(trmb::gsof::GSOF_ID_1_POS_TIME, &GsofClientRos::publishNavSatCallback);
     advertise<sensor_msgs::msg::NavSatFix>(k_topic_navsat);
+  }
+
+  if (this->declare_parameter("publish_imu_msgs", false)) {
+    imu_publisher_ = this->create_publisher<sensor_msgs::msg::Imu>("~/imu_raw", k_default_qos_history_depth);
+  }
+  if (this->declare_parameter("publish_twist_msgs", false)) {
+    twist_publisher_ = this->create_publisher<geometry_msgs::msg::TwistWithCovarianceStamped>(
+        "~/twist_with_covariance", k_default_qos_history_depth);
+  }
+  if (this->declare_parameter("publish_autoware_msgs", false)) {
+#ifdef TRMB_HAS_AUTOWARE
+    orientation_publisher_ = this->create_publisher<autoware_sensing_msgs::msg::GnssInsOrientationStamped>(
+        "~/autoware_orientation", k_default_qos_history_depth);
+#else
+    throw std::invalid_argument("publish_autoware_msgs requires a build with TRIMBLE_ENABLE_AUTOWARE=1");
+#endif
+  }
+  if (publish_ros_msgs_ || imu_publisher_ || twist_publisher_ || orientation_publisher_) {
+    registerCallback(trmb::gsof::GSOF_ID_49_INS_FULL_NAV, &GsofClientRos::publishInsSolutionCallback);
   }
 
   if (publish_gsof_msgs_) {
@@ -103,14 +134,6 @@ void GsofClientRos::setupRosPublishersAndCallbacks() {
   createService<trimble_interfaces::srv::GetOrigin>(k_service_get_origin, &GsofClientRos::getOriginCallback);
   createService<trimble_interfaces::srv::SetOrigin>(k_service_set_origin, &GsofClientRos::setOriginCallback);
   createService<std_srvs::srv::Empty>(k_service_reset_origin, &GsofClientRos::resetOriginCallback);
-}
-
-template <typename RosMessageType>
-void GsofClientRos::registerAndAdvertise(trmb::gsof::Id id,
-                                         GsofClientRos::MessageCallback callback,
-                                         const std::string &topic) {
-  registerCallback(id, callback);
-  advertise<RosMessageType>(topic);
 }
 
 void GsofClientRos::registerCallback(trmb::gsof::Id id, GsofClientRos::MessageCallback callback) {
@@ -226,6 +249,7 @@ void GsofClientRos::saveGsof12Callback(const trmb::gsof::Message &message) {
 void GsofClientRos::saveGsof49Callback(const trmb::gsof::Message &message) {
   const auto &ins_solution = message.as<trmb::gsof::NavigationSolution>();
   ins_solution_.emplace(ins_solution);
+  ins_stamp_ = getRosTimestamp(ins_solution.gps_time);
 
   if (!local_cartesian_) {
     const auto &lla = ins_solution.lla;
@@ -256,11 +280,54 @@ void GsofClientRos::publishNavSatCallback(const trmb::gsof::Message &) {
 }
 
 void GsofClientRos::publishInsSolutionCallback(const trmb::gsof::Message &) {
-  sensor_msgs::msg::NavSatFix nav_sat_fix =
-      ins_solution_rms_ ? toNavSatFix(*ins_solution_, *ins_solution_rms_) : toNavSatFix(*ins_solution_);
+  const auto &solution = *ins_solution_;
+  const auto *rms =
+      ins_solution_rms_ && isRecentInsRms(solution.gps_time, ins_solution_rms_->gps_time, ins_rms_max_age_ms_)
+          ? &*ins_solution_rms_
+          : nullptr;
+
+  if (imu_publisher_ || orientation_publisher_) {
+    auto imu = toImu(solution, rms, publish_rep103_);
+#ifdef TRMB_HAS_AUTOWARE
+    if (orientation_publisher_) {
+      using Orientation = autoware_sensing_msgs::msg::GnssInsOrientationStamped;
+      Orientation orientation;
+      orientation.header.frame_id         = gnss_ins_frame_id_;
+      orientation.header.stamp            = ins_stamp_;
+      orientation.orientation.orientation = imu.orientation;
+      // GNSS poser uses 1 rad as its startup uncertainty and squares this field.
+      const auto rmse = insAttitudeRmseRadians(rms).value_or(std::array<double, 3>{1.0, 1.0, 1.0});
+      orientation.orientation.rmse_rotation_x = static_cast<float>(rmse[0]);
+      orientation.orientation.rmse_rotation_y = static_cast<float>(rmse[1]);
+      orientation.orientation.rmse_rotation_z = static_cast<float>(rmse[2]);
+      std::static_pointer_cast<rclcpp::Publisher<Orientation>>(orientation_publisher_)->publish(orientation);
+    }
+#endif
+    if (imu_publisher_) {
+      imu.header.frame_id = imu_frame_id_;
+      imu.header.stamp    = ins_stamp_;
+      imu_publisher_->publish(imu);
+    }
+  }
+
+  if (twist_publisher_) {
+    auto twist            = toInsTwist(solution);
+    twist.header.frame_id = base_frame_id_;
+    twist.header.stamp    = ins_stamp_;
+    twist_publisher_->publish(twist);
+  }
+
+  if (publish_ros_msgs_) {
+    // Keep the legacy covariance behavior when the Autoware output is disabled.
+    publishInsNavigation(orientation_publisher_ ? rms : (ins_solution_rms_ ? &*ins_solution_rms_ : nullptr));
+  }
+}
+
+void GsofClientRos::publishInsNavigation(const trmb::gsof::NavigationPerformance *rms) {
+  auto nav_sat_fix = rms ? toNavSatFix(*ins_solution_, *rms) : toNavSatFix(*ins_solution_);
 
   nav_sat_fix.header.frame_id = child_frame_id_;  // Our child frame is the sensor frame
-  nav_sat_fix.header.stamp    = getRosTimestamp(ins_solution_->gps_time);
+  nav_sat_fix.header.stamp    = ins_stamp_;
 
   using NavSatFix  = sensor_msgs::msg::NavSatFix;
   auto nav_sat_pub = std::static_pointer_cast<rclcpp::Publisher<NavSatFix>>(publishers_[k_topic_navsat]);
@@ -268,11 +335,9 @@ void GsofClientRos::publishInsSolutionCallback(const trmb::gsof::Message &) {
 
   nav_msgs::msg::Odometry odom;
   if (publish_rep103_) {
-    odom = ins_solution_rms_ ? toRep103(*ins_solution_, *local_cartesian_, *ins_solution_rms_)
-                             : toRep103(*ins_solution_, *local_cartesian_);
+    odom = rms ? toRep103(*ins_solution_, *local_cartesian_, *rms) : toRep103(*ins_solution_, *local_cartesian_);
   } else {
-    odom = ins_solution_rms_ ? toOdometry(*ins_solution_, *local_cartesian_, *ins_solution_rms_)
-                             : toOdometry(*ins_solution_, *local_cartesian_);
+    odom = rms ? toOdometry(*ins_solution_, *local_cartesian_, *rms) : toOdometry(*ins_solution_, *local_cartesian_);
   }
 
   odom.child_frame_id  = child_frame_id_;
@@ -291,7 +356,7 @@ void GsofClientRos::publishInsSolutionCallback(const trmb::gsof::Message &) {
 rclcpp::Time GsofClientRos::getRosTimestamp(const trmb::gsof::GpsTime &gps_time) {
   switch (time_source_) {
     case util::RosTimeSource::NOW:
-      return ros_clock_.now();
+      return this->get_clock()->now();
     case util::RosTimeSource::GPS_TIME_OF_WEEK:
       return toRosTimeOfTheWeek(gps_time);
     case util::RosTimeSource::GPS:

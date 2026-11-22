@@ -20,6 +20,7 @@
   <depend>geographiclib</depend>
   <depend>libpcap</depend>
 
+  <depend condition="$TRIMBLE_ENABLE_AUTOWARE == 1">autoware_sensing_msgs</depend>
   <depend>diagnostic_msgs</depend>
   <depend>gsof_msgs</depend>
   <depend>geometry_msgs</depend>
@@ -33,6 +34,12 @@
   <depend>tf2_geometry_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>trimble_interfaces</depend>
+
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend condition="$TRIMBLE_ENABLE_APPLANIX_COMPAT == 1">applanix_msgs</exec_depend>
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>launch_testing</test_depend>

@@ -6,6 +6,7 @@
 #include "trimble_driver_ros/conversions.h"
 
 #include <GeographicLib/UTMUPS.hpp>
+#include <cmath>
 #include <rclcpp/logging.hpp>
 #ifdef TRMB_TF2_HEADER_DEPRECATED
 #include <tf2_geometry_msgs/tf2_geometry_msgs.h>
@@ -18,6 +19,45 @@
 namespace trmb_ros {
 
 using trmb::deg2rad;
+
+namespace {
+
+tf2::Quaternion insAttitudeNed(const trmb::gsof::NavigationSolution &solution) {
+  tf2::Quaternion attitude;
+  attitude.setRPY(deg2rad(solution.attitude.roll), deg2rad(solution.attitude.pitch),
+                  deg2rad(solution.attitude.heading));
+  return attitude;
+}
+
+tf2::Quaternion enuToNed() {
+  tf2::Quaternion rotation;
+  rotation.setRPY(M_PI, 0.0, M_PI_2);
+  return rotation;
+}
+
+tf2::Quaternion frdToFlu() {
+  tf2::Quaternion rotation;
+  rotation.setRPY(M_PI, 0.0, 0.0);
+  return rotation;
+}
+
+tf2::Quaternion insAttitudeEnu(const tf2::Quaternion &attitude_ned) {
+  return (frdToFlu() * attitude_ned.inverse() * enuToNed()).normalize().inverse();
+}
+
+geometry_msgs::msg::Vector3 insAngularRate(const trmb::gsof::NavigationSolution &solution, bool rep103) {
+  auto rate = toVector(solution.angular_rate);
+  rate.x    = deg2rad(rate.x);
+  rate.y    = deg2rad(rate.y);
+  rate.z    = deg2rad(rate.z);
+  if (rep103) {
+    rate.y = -rate.y;
+    rate.z = -rate.z;
+  }
+  return rate;
+}
+
+}  // namespace
 
 geometry_msgs::msg::TransformStamped toTransformStamped(
     const std_msgs::msg::Header &header,
@@ -62,18 +102,10 @@ nav_msgs::msg::Odometry toOdometry(const trmb::gsof::NavigationSolution &ins_sol
   trmb::Nedd ned(enu);
   odom.pose.pose.position = toPoint(ned);
 
-  tf2::Quaternion q;
-  q.setRPY(deg2rad(ins_solution.attitude.roll),
-           deg2rad(ins_solution.attitude.pitch),
-           deg2rad(ins_solution.attitude.heading));
-  odom.pose.pose.orientation = tf2::toMsg(q);
+  odom.pose.pose.orientation = tf2::toMsg(insAttitudeNed(ins_solution));
 
   odom.twist.twist.linear  = toVector(ins_solution.velocity);
-  odom.twist.twist.angular = toVector(ins_solution.angular_rate);
-
-  odom.twist.twist.angular.x = deg2rad(odom.twist.twist.angular.x);
-  odom.twist.twist.angular.y = deg2rad(odom.twist.twist.angular.y);
-  odom.twist.twist.angular.z = deg2rad(odom.twist.twist.angular.z);
+  odom.twist.twist.angular = insAngularRate(ins_solution, false);
 
   odom.pose.covariance[0]  = -1;
   odom.twist.covariance[0] = -1;
@@ -111,36 +143,17 @@ nav_msgs::msg::Odometry toRep103(const trmb::gsof::NavigationSolution &ins_solut
   local_cartesian.Forward(lla.latitude, lla.longitude, lla.altitude, enu.east, enu.north, enu.up);
   odom.pose.pose.position = toPoint(enu);
 
-  // Define rotation frames
-  tf2::Quaternion q_frd_ned;  // NED to FRD
-  q_frd_ned.setRPY(deg2rad(ins_solution.attitude.roll),
-                   deg2rad(ins_solution.attitude.pitch),
-                   deg2rad(ins_solution.attitude.heading));
-  q_frd_ned = q_frd_ned.inverse();  // Change from active rotation to passive
-  tf2::Quaternion q_ned_enu;        // ENU to NED
-  q_ned_enu.setRPY(M_PI, 0.0, M_PI_2);
-  tf2::Quaternion q_flu_frd;  // FRD to FLU
-  q_flu_frd.setRPY(M_PI, 0.0, 0.0);
-
-  // Convert orientation from NED --> FRD to ENU --> FLU
-  tf2::Quaternion q_flu_enu  = (q_flu_frd * q_frd_ned * q_ned_enu).normalize();
-  odom.pose.pose.orientation = tf2::toMsg(q_flu_enu.inverse());
+  const auto attitude_ned    = insAttitudeNed(ins_solution);
+  odom.pose.pose.orientation = tf2::toMsg(insAttitudeEnu(attitude_ned));
 
   // Convert velocity from NED to REP 103 compliant FLU body frame
   tf2::Vector3 v_ned(ins_solution.velocity.north, ins_solution.velocity.east, ins_solution.velocity.down);
-  v_ned                     = tf2::quatRotate((q_flu_frd * q_frd_ned).normalize(), v_ned);
+  v_ned                     = tf2::quatRotate((frdToFlu() * attitude_ned.inverse()).normalize(), v_ned);
   odom.twist.twist.linear.x = v_ned.getX();
   odom.twist.twist.linear.y = v_ned.getY();
   odom.twist.twist.linear.z = v_ned.getZ();
 
-  // Convert rates from FRD to REP 103 compliant FLU body frame
-  tf2::Vector3 angular_velocity(deg2rad(ins_solution.angular_rate.roll),
-                                deg2rad(ins_solution.angular_rate.pitch),
-                                deg2rad(ins_solution.angular_rate.heading));
-  angular_velocity           = tf2::quatRotate((q_flu_frd).normalize(), angular_velocity);
-  odom.twist.twist.angular.x = angular_velocity.getX();
-  odom.twist.twist.angular.y = angular_velocity.getY();
-  odom.twist.twist.angular.z = angular_velocity.getZ();
+  odom.twist.twist.angular = insAngularRate(ins_solution, true);
 
   odom.pose.covariance[0]  = -1;
   odom.twist.covariance[0] = -1;
@@ -168,6 +181,75 @@ nav_msgs::msg::Odometry toRep103(const trmb::gsof::NavigationSolution &ins_solut
   odom.twist.covariance[14] = std::pow(ins_solution_rms.velocity_rms.down, 2);
 
   return odom;
+}
+
+bool isRecentInsRms(const trmb::gsof::GpsTime &solution_time,
+                    const trmb::gsof::GpsTime &rms_time,
+                    std::int64_t max_age_ms) {
+  constexpr std::int64_t ms_per_week = k_gps_seconds_in_week * 1000;
+  const auto age_ms                  = (static_cast<std::int64_t>(solution_time.week) - rms_time.week) * ms_per_week +
+                      static_cast<std::int64_t>(solution_time.time_msec) - rms_time.time_msec;
+  return age_ms >= 0 && age_ms <= max_age_ms;
+}
+
+std::optional<std::array<double, 3>> insAttitudeRmseRadians(const trmb::gsof::NavigationPerformance *rms) {
+  if (!rms) {
+    return std::nullopt;
+  }
+  const std::array<double, 3> values{deg2rad(static_cast<double>(rms->attitude_rms.roll)),
+                                     deg2rad(static_cast<double>(rms->attitude_rms.pitch)),
+                                     deg2rad(static_cast<double>(rms->attitude_rms.heading))};
+  for (const auto value : values) {
+    if (!std::isfinite(value) || value < 0.0) {
+      return std::nullopt;
+    }
+  }
+  return values;
+}
+
+sensor_msgs::msg::Imu toImu(const trmb::gsof::NavigationSolution &solution,
+                            const trmb::gsof::NavigationPerformance *rms,
+                            bool rep103) {
+  sensor_msgs::msg::Imu imu;
+  const auto attitude_ned = insAttitudeNed(solution);
+  imu.orientation         = tf2::toMsg(rep103 ? insAttitudeEnu(attitude_ned) : attitude_ned);
+  imu.angular_velocity    = insAngularRate(solution, rep103);
+  imu.linear_acceleration = toVector(solution.acceleration);
+  if (rep103) {
+    imu.linear_acceleration.y = -imu.linear_acceleration.y;
+    imu.linear_acceleration.z = -imu.linear_acceleration.z;
+  }
+
+  if (const auto rmse = insAttitudeRmseRadians(rms)) {
+    for (std::size_t axis = 0; axis < rmse->size(); ++axis) {
+      const auto sigma                     = (*rmse)[axis];
+      imu.orientation_covariance[axis * 4] = sigma * sigma;
+    }
+  }
+  if (rms) {
+    // Preserve the LVX driver noise defaults. Record 50 supplies attitude RMS only for this message.
+    imu.angular_velocity_covariance[0]    = 0.1;
+    imu.angular_velocity_covariance[4]    = 0.1;
+    imu.angular_velocity_covariance[8]    = 10.0;
+    imu.linear_acceleration_covariance[0] = 0.1;
+    imu.linear_acceleration_covariance[4] = 0.1;
+    imu.linear_acceleration_covariance[8] = 0.1;
+  }
+  return imu;
+}
+
+geometry_msgs::msg::TwistWithCovarianceStamped toInsTwist(const trmb::gsof::NavigationSolution &solution) {
+  geometry_msgs::msg::TwistWithCovarianceStamped twist;
+  const auto heading_difference = deg2rad(solution.attitude.heading - solution.track_angle);
+  twist.twist.twist.linear.x    = std::cos(heading_difference) < 0.0 ? -solution.total_speed : solution.total_speed;
+  twist.twist.twist.angular.z   = -deg2rad(static_cast<double>(solution.angular_rate.heading));
+  twist.twist.covariance[0]     = 0.04;
+  twist.twist.covariance[7]     = 10000.0;
+  twist.twist.covariance[14]    = 10000.0;
+  twist.twist.covariance[21]    = 10000.0;
+  twist.twist.covariance[28]    = 10000.0;
+  twist.twist.covariance[35]    = 1.0;
+  return twist;
 }
 
 sensor_msgs::msg::NavSatFix toNavSatFix(const trmb::gsof::PositionTimeInfo &position_time_info,

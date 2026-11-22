@@ -6,7 +6,10 @@
 #pragma once
 
 #include <GeographicLib/LocalCartesian.hpp>
+#include <array>
+#include <cstdint>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
 #include <gsof_msgs/msg/all_sv_brief33.hpp>
 #include <gsof_msgs/msg/all_sv_detailed34.hpp>
@@ -33,7 +36,9 @@
 #include <gsof_msgs/msg/tangent_plane_delta7.hpp>
 #include <gsof_msgs/msg/velocity8.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <optional>
 #include <rclcpp/time.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <type_traits>
 
@@ -76,6 +81,15 @@ nav_msgs::msg::Odometry toRep103(const trmb::gsof::NavigationSolution &ins_solut
 nav_msgs::msg::Odometry toRep103(const trmb::gsof::NavigationSolution &ins_solution,
                                  const GeographicLib::LocalCartesian &local_cartesian,
                                  const trmb::gsof::NavigationPerformance &ins_solution_rms);
+
+sensor_msgs::msg::Imu toImu(const trmb::gsof::NavigationSolution &solution,
+                            const trmb::gsof::NavigationPerformance *rms,
+                            bool rep103);
+geometry_msgs::msg::TwistWithCovarianceStamped toInsTwist(const trmb::gsof::NavigationSolution &solution);
+bool isRecentInsRms(const trmb::gsof::GpsTime &solution_time,
+                    const trmb::gsof::GpsTime &rms_time,
+                    std::int64_t max_age_ms);
+std::optional<std::array<double, 3>> insAttitudeRmseRadians(const trmb::gsof::NavigationPerformance *rms);
 
 sensor_msgs::msg::NavSatFix toNavSatFix(const trmb::gsof::PositionTimeInfo &position_time_info,
                                         const trmb::gsof::LatLongHeight &lat_long_height,

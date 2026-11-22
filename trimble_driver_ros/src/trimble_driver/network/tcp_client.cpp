@@ -39,10 +39,8 @@ util::Status TcpClient::open() {
   boost::system::error_code ec;
   socket_->connect(tcp::endpoint(boost::asio::ip::address::from_string(ip_address_), port_), ec);
 
-  boost::asio::ip::tcp::no_delay no_delay(true);
-  socket_->set_option(no_delay);
-
   if (!ec) {
+    socket_->set_option(boost::asio::ip::tcp::no_delay(true));
     return util::Status(util::ErrorCode::OK);
   }
 
@@ -65,6 +63,11 @@ int TcpClient::receive() {
   }
 
   return bytes_read;
+}
+
+void TcpClient::interruptReceive() {
+  boost::system::error_code error;
+  socket_->shutdown(boost::asio::ip::tcp::socket::shutdown_both, error);
 }
 
 util::Status TcpClient::send(std::vector<std::byte> data) {

@@ -39,6 +39,11 @@ set(COMMON_COMPILE_FLAGS
 
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_ros REQUIRED)
+set(TRIMBLE_ENABLE_AUTOWARE OFF)
+if("$ENV{TRIMBLE_ENABLE_AUTOWARE}" STREQUAL "1")
+    find_package(autoware_sensing_msgs REQUIRED)
+    set(TRIMBLE_ENABLE_AUTOWARE ON)
+endif()
 find_package(diagnostic_msgs REQUIRED)
 find_package(gsof_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -88,7 +93,10 @@ install(
 # These macros only work in the same scope as ament_package() due to a
 # variable not being set in the cache
 rclcpp_components_register_nodes(
-    gsof_client_ros "trimble_driver_ros::GsofClientRos")
+    gsof_client_ros "trmb_ros::GsofClientRos")
+
+install(PROGRAMS scripts/lvx_rms_adapter
+    DESTINATION lib/${PROJECT_NAME})
 
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
@@ -101,6 +109,9 @@ install(EXPORT ${PROJECT_NAME}Targets
   DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${PROJECT_NAME}/cmake)
 
 ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
+if(TRIMBLE_ENABLE_AUTOWARE)
+  ament_export_dependencies(autoware_sensing_msgs)
+endif()
 ament_export_dependencies(
   Threads
   ament_cmake 

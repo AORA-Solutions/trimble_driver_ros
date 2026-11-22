@@ -19,7 +19,7 @@ GsofClient::GsofClient(const std::string &ip_address, unsigned int port)
 
 GsofClient::~GsofClient() {
   stop();
-  if (tcp_thread_->joinable()) {
+  if (tcp_thread_ && tcp_thread_->joinable()) {
     tcp_thread_->join();
   }
 }
@@ -32,7 +32,11 @@ util::Status GsofClient::start() {
   return status;
 }
 
-void GsofClient::stop() { keep_running_ = false; }
+void GsofClient::stop() {
+  if (keep_running_.exchange(false) && tcp_thread_) {
+    tcp_client_.interruptReceive();
+  }
+}
 
 std::vector<GsofClient::MessageCallback>::iterator GsofClient::registerCallback(
     gsof::Id id,
