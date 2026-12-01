@@ -1,0 +1,105 @@
+# Temporary field test (not for merge): applanix_driver vs trimble_driver_ros.
+#
+# Both drivers connect to the same LVX receiver on different GSOF TCP ports and
+# publish the same /applanix/lvx_client/* topics, so each driver gets its own
+# isolated Docker network + ROS_DOMAIN_ID and its own rosbag2 recorder.
+#
+#   cd field_test
+#   export LVX_IP=192.168.1.100            # required
+#   export HOST_UID=$(id -u) HOST_GID=$(id -g)
+#   docker compose build
+#   docker compose up                      # Ctrl-C (or `docker compose down`) closes the bags
+#
+# Bags land in ./bags/applanix_<timestamp> and ./bags/trimble_<timestamp>.
+#
+# Optional overrides: APPLANIX_PORT (default 5017), TRIMBLE_PORT (default 5018),
+# APPLANIX_DRIVER_DIR, AUTOWARE_SENSING_MSGS_DIR.
+#
+# Both ports must be configured on the receiver with the same GSOF messages/rates.
+
+x-ros-base: &ros-base
+  image: driver-field-test:humble
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  init: true
+  stop_grace_period: 30s
+  environment: &ros-env
+    HOME: /tmp
+    ROS_LOG_DIR: /tmp/ros_logs
+
+services:
+  applanix_driver:
+    <<: *ros-base
+    build:
+      context: ..
+      dockerfile: field_test/Dockerfile
+      additional_contexts:
+        applanix_driver: ${APPLANIX_DRIVER_DIR:-../../applanix_driver}
+        autoware_sensing_msgs: ${AUTOWARE_SENSING_MSGS_DIR:-../../autoware.aora/src/core/autoware_msgs/autoware_sensing_msgs}
+    container_name: ft_applanix_driver
+    networks: [applanix_net]
+    environment:
+      <<: *ros-env
+      ROS_DOMAIN_ID: "11"
+    configs:
+      - source: applanix_params
+        target: /config/applanix_params.yaml
+    command:
+      - ros2
+      - launch
+      - applanix_driver
+      - lvx_client.launch.py
+      - config:=/config/applanix_params.yaml
+    restart: unless-stopped
+    depends_on: [applanix_recorder]
+
+  applanix_recorder:
+    <<: *ros-base
+    container_name: ft_applanix_recorder
+    networks: [applanix_net]
+    environment:
+      <<: *ros-env
+      ROS_DOMAIN_ID: "11"
+    volumes:
+      - ./bags:/bags
+    command: ["bash", "-c", "exec ros2 bag record -a -o /bags/applanix_$$(date +%Y%m%d_%H%M%S)"]
+
+  trimble_driver:
+    <<: *ros-base
+    container_name: ft_trimble_driver
+    networks: [trimble_net]
+    environment:
+      <<: *ros-env
+      ROS_DOMAIN_ID: "12"
+    command:
+      - ros2
+      - launch
+      - trimble_driver_ros
+      - lvx120_autoware.launch.py
+      - ip:=${LVX_IP:?set LVX_IP to the receiver address}
+      - port:=${TRIMBLE_PORT:-5018}
+      - launch_rms_adapter:=true
+    restart: unless-stopped
+    depends_on: [trimble_recorder]
+
+  trimble_recorder:
+    <<: *ros-base
+    container_name: ft_trimble_recorder
+    networks: [trimble_net]
+    environment:
+      <<: *ros-env
+      ROS_DOMAIN_ID: "12"
+    volumes:
+      - ./bags:/bags
+    command: ["bash", "-c", "exec ros2 bag record -a -o /bags/trimble_$$(date +%Y%m%d_%H%M%S)"]
+
+networks:
+  applanix_net: {}
+  trimble_net: {}
+
+configs:
+  applanix_params:
+    content: |
+      /**:
+        ros__parameters:
+          lvx_ip: "${LVX_IP:?set LVX_IP to the receiver address}"
+          port: ${APPLANIX_PORT:-5017}
